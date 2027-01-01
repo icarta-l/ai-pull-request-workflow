@@ -1,0 +1,19 @@
+apiVersion: 1
+
+# GITHUB_REPOSITORY (owner/name) and GITHUB_DISPATCH_TOKEN come from .env.
+contactPoints:
+  - orgId: 1
+    name: github
+    receivers:
+      - uid: github-dispatch
+        type: webhook
+        # Without this, the "resolved" message would start a workflow too.
+        disableResolveMessage: true
+        settings:
+          url: https://api.github.com/repos/$GITHUB_REPOSITORY/dispatches
+          httpMethod: POST
+          authorization_scheme: Bearer
+          authorization_credentials: $GITHUB_DISPATCH_TOKEN
+          maxAlerts: '20'
+          payload:
+            template: '{{ template "github.dispatch" . }}'

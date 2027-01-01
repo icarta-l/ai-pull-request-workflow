@@ -1,0 +1,31 @@
+name: Verdict check stopped
+
+# Started by Grafana when the comparison with OSV.dev has stopped succeeding.
+# No agent here: with no comparison running, there is nothing for it to reproduce.
+on:
+  repository_dispatch:
+    types: [verdict-check-stopped]
+
+permissions: {}
+
+concurrency:
+  group: check-stopped
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    permissions:
+      issues: write
+    steps:
+      - name: Open an issue, unless one is already open
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh label create check-stopped --color D93F0B --description "The verdict comparison isn't running" --force
+          open=$(gh issue list --label check-stopped --state open --json number --jq length)
+          if [ "$open" -eq 0 ]; then
+            gh issue create --label check-stopped \
+              --title "The verdict comparison has stopped" \
+              --body "No comparison with OSV.dev has succeeded for at least 15 minutes, so wrong verdicts would go unnoticed. Check that the service is running and can reach api.osv.dev."
+          fi

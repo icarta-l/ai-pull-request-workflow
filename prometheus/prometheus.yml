@@ -1,0 +1,8 @@
+global:
+  scrape_interval: 15s
+
+scrape_configs:
+  # The service by its name in docker-compose.yml. Grafana's alerts read what is scraped here.
+  - job_name: lock-verdict
+    static_configs:
+      - targets: ["service:3000"]

@@ -1,0 +1,155 @@
+name: Agent fix
+
+# Started by Grafana when our verdicts disagree with OSV.dev's.
+# The workflow file must be on the default branch for repository_dispatch to work.
+on:
+  repository_dispatch:
+    types: [verdict-mismatch]
+  workflow_dispatch:
+    inputs:
+      mismatches:
+        description: 'JSON list: [{"package":"...","version":"...","expected":"...","actual":"..."}]'
+        required: true
+
+permissions: {}
+
+concurrency:
+  group: agent-fix
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: Validate the alert
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    outputs:
+      proceed: ${{ steps.open-work.outputs.proceed }}
+      mismatches: ${{ steps.validate.outputs.mismatches }}
+    steps:
+      - uses: actions/checkout@v6
+
+      # Only packages from the fixed list, with known verdicts, go any further.
+      # Everything else in the payload is dropped.
+      - name: Validate the payload
+        id: validate
+        env:
+          ALERT: ${{ github.event_name == 'workflow_dispatch' && inputs.mismatches || toJSON(github.event.client_payload.mismatches) }}
+        run: |
+          mismatches=$(jq -ce --slurpfile canary canary/packages.json '
+            [ .[]
+              | {package, version, expected, actual}
+              | . as $m
+              | select(any($canary[0][]; .name == $m.package and .version == $m.version))
+              | select(.expected | IN("vulnerable", "clear"))
+              | select(.actual | IN("vulnerable", "clear", "unknown"))
+            ]
+            | if length > 0 then . else error("no valid mismatch in the alert") end
+          ' <<< "$ALERT")
+          echo "mismatches=$mismatches" >> "$GITHUB_OUTPUT"
+
+      # An open pull request or issue means a person has something to read first.
+      # Closing it allows the next alert to start a run.
+      - name: Look for open work
+        id: open-work
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          prs=$(gh pr list --label agent-fix --state open --json number --jq length)
+          issues=$(gh issue list --label agent-fix --state open --json number --jq length)
+          if [ "$((prs + issues))" -eq 0 ]; then
+            echo "proceed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "proceed=false" >> "$GITHUB_OUTPUT"
+            echo "An agent-fix pull request or issue is already open. Not starting a new run." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  fix:
+    name: Diagnose and fix
+    needs: check
+    if: needs.check.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+      id-token: write # lets the action authenticate as the Claude GitHub App
+    env:
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+
+      - name: Make sure the label exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh label create agent-fix --color 5319E7 --description "Opened by the agent after an alert" --force
+
+      - name: Run Claude Code
+        timeout-minutes: 30
+        uses: anthropics/claude-code-action@v1
+        with:
+          # To pay through the API instead, use: anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            An alert started this session: our verdicts disagree with OSV.dev's.
+            "expected" is OSV's verdict and "actual" is ours.
+
+            ${{ needs.check.outputs.mismatches }}
+
+            Follow the section "When an alert started this session" in CLAUDE.md.
+
+            Work on a new branch named agent-fix/<short-description>. Write the text of the
+            pull request or issue to .agent-report.md, pass it with --body-file, and don't
+            commit that file. Finish with exactly one pull request or one issue, labelled agent-fix.
+          # "default" mode denies anything that isn't listed here.
+          # This list keeps the agent on track, but it isn't a sandbox: npm scripts run code
+          # the agent can edit. The real limits are the token's scope and the protection on main.
+          claude_args: |
+            --permission-mode default
+            --max-turns 80
+            --allowedTools "Read,Glob,Grep,Edit,Write,Skill,Bash(npm test *),Bash(npm run typecheck),Bash(npm run lint *),Bash(npm run check:verdicts),Bash(npm install --ignore-scripts *),Bash(git status *),Bash(git diff *),Bash(git log *),Bash(git switch -c agent-fix/*),Bash(git add *),Bash(git commit *),Bash(git push -u origin agent-fix/*),Bash(gh pr create *),Bash(gh issue create *)"
+          settings: |
+            {
+              "permissions": {
+                "deny": [
+                  "Edit(.github/**)",
+                  "Edit(.claude/**)",
+                  "Edit(grafana/**)",
+                  "Edit(canary/**)",
+                  "Edit(CLAUDE.md)"
+                ]
+              }
+            }
+
+      # A run that ends with nothing to read would be one more silent failure.
+      - name: Report a run that produced nothing
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          MISMATCHES: ${{ needs.check.outputs.mismatches }}
+        run: |
+          prs=$(gh pr list --label agent-fix --state open --json number --jq length)
+          issues=$(gh issue list --label agent-fix --state open --json number --jq length)
+          if [ "$((prs + issues))" -eq 0 ]; then
+            gh label create agent-fix --color 5319E7 --force
+            {
+              echo "The agent stopped without opening a pull request or an issue."
+              echo
+              echo "Run: $RUN_URL"
+              echo
+              echo "Alert: $MISMATCHES"
+            } > report.md
+            gh issue create --label agent-fix --title "Agent run ended without a result" --body-file report.md
+          fi

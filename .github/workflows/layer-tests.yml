@@ -1,0 +1,59 @@
+name: Layer tests
+
+# The tests that run inside one layer, with no network and no process to start,
+# and the linter that keeps the layers apart.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push makes the run of the previous one pointless, except on main.
+concurrency:
+  group: layer-tests-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+# No job needs another: a failure in one doesn't hide the result of the others.
+jobs:
+  use-case:
+    name: Use case tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # These are also the tests of the domain, which has none of its own.
+      - run: npm test -- --selectProjects layers --testPathPatterns src/components/
+
+  presentation:
+    name: Presentation tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      - run: npm test -- --selectProjects layers --testPathPatterns src/presentation/
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
+      # It includes the import rules of the layers, in eslint/layers.mjs.
+      - run: npm run lint

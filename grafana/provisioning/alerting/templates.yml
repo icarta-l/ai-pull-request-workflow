@@ -1,0 +1,25 @@
+apiVersion: 1
+
+# The request body GitHub expects for a repository_dispatch event.
+# The "event" label on each rule decides which workflow starts.
+templates:
+  - orgId: 1
+    name: github_dispatch
+    template: |
+      {{ define "github.dispatch" -}}
+      {{- $mismatches := coll.Slice -}}
+      {{- range .Alerts.Firing -}}
+        {{- if .Labels.package -}}
+          {{- $mismatches = coll.Append (coll.Dict
+            "package" .Labels.package
+            "version" .Labels.version
+            "expected" .Labels.expected
+            "actual" .Labels.actual
+          ) $mismatches -}}
+        {{- end -}}
+      {{- end -}}
+      {{- coll.Dict
+        "event_type" .CommonLabels.event
+        "client_payload" (coll.Dict "mismatches" $mismatches)
+        | data.ToJSON -}}
+      {{- end }}

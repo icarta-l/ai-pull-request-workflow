@@ -1,0 +1,82 @@
+apiVersion: 1
+
+groups:
+  - orgId: 1
+    name: verdicts
+    folder: lock-verdict
+    interval: 1m
+    rules:
+      # One alert per package version whose verdict differs from OSV's.
+      # The service exposes verdict_mismatch only for disagreements, so no data is the healthy state.
+      - uid: verdict-mismatch
+        title: Verdict differs from OSV
+        condition: B
+        for: 10m
+        noDataState: OK
+        execErrState: Error
+        labels:
+          event: verdict-mismatch
+        annotations:
+          summary: 'A package version gets a different verdict from OSV.dev'
+        notification_settings:
+          receiver: github
+          # Everything in one message, because several mismatches often share a cause.
+          group_by: ['alertname', 'grafana_folder']
+          group_wait: 1m
+          group_interval: 15m
+          repeat_interval: 12h
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: verdict_mismatch
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: { from: 0, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [0] }
+
+      # A comparison that stopped running looks exactly like a healthy one. This tells them apart.
+      # No data means the service is down or has never completed a comparison, so it alerts too.
+      - uid: verdict-check-stopped
+        title: Verdict comparison has stopped
+        condition: B
+        for: 5m
+        noDataState: Alerting
+        execErrState: Alerting
+        labels:
+          event: verdict-check-stopped
+        annotations:
+          summary: 'No comparison with OSV.dev has succeeded recently'
+        notification_settings:
+          receiver: github
+          group_by: ['alertname', 'grafana_folder']
+          group_wait: 30s
+          group_interval: 15m
+          repeat_interval: 12h
+        data:
+          - refId: A
+            relativeTimeRange: { from: 600, to: 0 }
+            datasourceUid: prometheus
+            model:
+              refId: A
+              expr: time() - max(verdict_check_last_success_timestamp_seconds)
+              instant: true
+              range: false
+          - refId: B
+            relativeTimeRange: { from: 0, to: 0 }
+            datasourceUid: __expr__
+            model:
+              refId: B
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: { type: gt, params: [600] }
